@@ -1,0 +1,113 @@
+// Runtime module loader UI.
+var __mv = (typeof phpVars !== 'undefined') ? phpVars : (window.phpVars || {});
+
+function fmModuleRequest(extra) {
+    const data = Object.assign({
+        csrf: getCsrfToken(),
+        action: 'module_loader'
+    }, extra || {});
+    const isEnc = encOn(__mv.isEnc);
+    const key = __mv.encryptionKey ? CryptoJS.enc.Utf8.parse(__mv.encryptionKey) : null;
+    return sendRequest(data, key, isEnc);
+}
+
+function fmInjectModuleJs(name, js) {
+    if (!js) return;
+    if (document.querySelector('script[data-module-js="' + name + '"]')) return;
+    const script = document.createElement('script');
+    script.dataset.moduleJs = name;
+    script.textContent = js;
+    document.head.appendChild(script);
+}
+
+function fmEnsureModuleJs(name, done) {
+    const map = { sql: 'js/sql.js', network: 'js/network.js', terminal: 'js/terminal.js' };
+    const src = map[name];
+    if (!src) { done(); return; }
+    // Packed builds already embed every selected module's JS.
+    if (window.FM_PACKED) { done(); return; }
+    if (document.querySelector('script[src$="' + src + '"]')) { done(); return; }
+    const script = document.createElement('script');
+    script.src = src;
+    script.defer = true;
+    script.onload = done;
+    script.onerror = done;
+    document.head.appendChild(script);
+}
+
+function fmRenderModuleList(modules) {
+    const box = document.getElementById('module-list');
+    if (!box) return;
+    if (!modules || !modules.length) {
+        box.textContent = 'No runtime modules loaded.';
+        return;
+    }
+    box.innerHTML = modules.map(function (m) {
+        return '<div>' + escapeHtml(m.hash) + ' — ' + escapeHtml(m.url) +
+            ' (' + new Date(m.loaded_at * 1000).toLocaleString() + ')</div>';
+    }).join('');
+}
+
+function fmLoadModuleList() {
+    fmModuleRequest({ module_action: 'list' })
+        .then(function (result) {
+            // Re-inject JS for modules restored from the cache after a reload.
+            (result.modules || []).forEach(function (m) {
+                const name = (m.url || '').split('/').pop().replace(/\.bin$/i, '');
+                if (name && m.js) fmInjectModuleJs(name, m.js);
+            });
+            fmRenderModuleList(result.modules);
+        })
+        .catch(function (error) {
+            const status = document.getElementById('module-status');
+            if (status) status.textContent = 'Could not load module list: ' + error.message;
+        });
+}
+
+document.addEventListener('DOMContentLoaded', function () {
+    fmLoadModuleList();
+    const button = document.getElementById('module-load-btn');
+    if (!button) return;
+    button.addEventListener('click', function () {
+        const url = (document.getElementById('module-url')?.value || '').trim();
+        const password = document.getElementById('module-password')?.value || '';
+        const status = document.getElementById('module-status');
+        if (!url) { status.textContent = 'Enter a module URL.'; return; }
+        status.textContent = 'Loading module…';
+        fmModuleRequest({
+            module_action: 'load',
+            module_url: url,
+            module_password: password
+        }).then(function (result) {
+            status.textContent = result.error ? ('Error: ' + result.error) :
+                (result.success + (result.opcache ? ' (OPcache)' : ' (eval fallback)'));
+            if (!result.error) {
+                // Reveal the tab for a dynamically loaded module (e.g. sql.bin).
+                const name = url.split('/').pop().replace(/\.bin$/i, '');
+                const tab = document.getElementById(name + '-tab');
+                const panel = document.getElementById(name);
+                // JS bundled in the blob is injected directly; otherwise load it on demand.
+                fmInjectModuleJs(name, result.js);
+                if (tab) tab.classList.remove('hidden');
+                if (panel) panel.classList.remove('hidden');
+                fmEnsureModuleJs(name, function () {
+                    if (tab) tab.classList.remove('hidden');
+                    if (panel) panel.classList.remove('hidden');
+                    if (name === 'sql') {
+                        if (typeof sqlEnabled !== 'undefined') sqlEnabled = true;
+                        if (typeof window.initSQLExplorer === 'function') window.initSQLExplorer();
+                    } else if (name === 'terminal') {
+                        if (typeof terminalEnabled !== 'undefined') terminalEnabled = true;
+                        if (typeof window.updateKeydownListener === 'function') window.updateKeydownListener();
+                    } else if (name === 'network') {
+                        if (typeof networkEnabled !== 'undefined') networkEnabled = true;
+                        if (typeof window.initNetworkTools === 'function') window.initNetworkTools();
+                    }
+                    fmLoadModuleList();
+                });
+            }
+        }).catch(function (error) {
+            status.textContent = 'Error: ' + error.message;
+        });
+    });
+});
