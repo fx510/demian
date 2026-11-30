@@ -35,6 +35,10 @@ function fmEnsureModuleJs(name, done) {
     document.head.appendChild(script);
 }
 
+function fmModuleName(m) {
+    return m.name || (m.url || '').split('/').pop().replace(/\.bin$/i, '') || 'module';
+}
+
 function fmRenderModuleList(modules) {
     const box = document.getElementById('module-list');
     if (!box) return;
@@ -43,9 +47,41 @@ function fmRenderModuleList(modules) {
         return;
     }
     box.innerHTML = modules.map(function (m) {
-        return '<div>' + escapeHtml(m.hash) + ' — ' + escapeHtml(m.url) +
-            ' (' + new Date(m.loaded_at * 1000).toLocaleString() + ')</div>';
+        const name = fmModuleName(m);
+        const path = m.path || m.url || '';
+        return '<div class="fm-module-row" data-hash="' + escapeHtml(m.hash) +
+            '" data-name="' + escapeHtml(name) + '" style="padding:.4rem 0;border-bottom:1px solid #ddd">' +
+            '<strong>' + escapeHtml(name) + '</strong> &mdash; <code>' + escapeHtml(path) + '</code>' +
+            '<button type="button" class="fm-unload" style="margin-left:.6rem">Unload</button>' +
+            '<br><small>' + escapeHtml((m.hash || '').slice(0, 12)) + ' &middot; ' +
+            new Date(m.loaded_at * 1000).toLocaleString() + '</small></div>';
     }).join('');
+}
+
+function fmSetModuleEnabled(name, enabled) {
+    if (name === 'sql' && typeof sqlEnabled !== 'undefined') sqlEnabled = enabled;
+    if (name === 'terminal' && typeof terminalEnabled !== 'undefined') terminalEnabled = enabled;
+    if (name === 'network' && typeof networkEnabled !== 'undefined') networkEnabled = enabled;
+}
+
+function fmUnloadModule(name, hash) {
+    const status = document.getElementById('module-status');
+    if (status) status.textContent = 'Unloading ' + name + '…';
+    fmModuleRequest({ module_action: 'unload', module_hash: hash }).then(function (result) {
+        if (status) status.textContent = result.error ? ('Error: ' + result.error) : result.success;
+        if (result.error) return;
+        const safeName = name.replace(/["\\]/g, '');
+        const tab = document.getElementById(name + '-tab');
+        const panel = document.getElementById(name);
+        if (tab) tab.classList.add('hidden');
+        if (panel) panel.classList.add('hidden');
+        const injected = document.querySelector('script[data-module-js="' + safeName + '"]');
+        if (injected) injected.remove();
+        fmSetModuleEnabled(name, false);
+        fmLoadModuleList();
+    }).catch(function (error) {
+        if (status) status.textContent = 'Error: ' + error.message;
+    });
 }
 
 function fmLoadModuleList() {
@@ -66,6 +102,13 @@ function fmLoadModuleList() {
 
 document.addEventListener('DOMContentLoaded', function () {
     fmLoadModuleList();
+    const list = document.getElementById('module-list');
+    if (list) list.addEventListener('click', function (event) {
+        const button = event.target.closest('.fm-unload');
+        if (!button) return;
+        const row = button.closest('.fm-module-row');
+        if (row) fmUnloadModule(row.dataset.name, row.dataset.hash);
+    });
     const button = document.getElementById('module-load-btn');
     if (!button) return;
     button.addEventListener('click', function () {
